@@ -51,8 +51,9 @@ mutable struct CudssMatrix{T,INT} <: AbstractCudssMatrix{T,INT}
 
     function CudssMatrix(::Type{T}, n::Integer; nbatch::Integer=1) where T <: BlasFloat
         nz = n * nbatch
-        matrix_ref = Ref{cudssMatrix_t}()
-        cudssMatrixCreateDn(matrix_ref, n, 1, n, CU_NULL, T, 'C')
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
+        res = unchecked_cudssMatrixCreateDn(matrix_ref, n, 1, n, CU_NULL, T, 'C')
+        check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
         obj = new{T,Cint}(T, Cint, matrix_ref[], nbatch, n, 1, nz, nothing)
         finalizer(cudssMatrixDestroy, obj)
         obj
@@ -60,12 +61,14 @@ mutable struct CudssMatrix{T,INT} <: AbstractCudssMatrix{T,INT}
 
     function CudssMatrix(::Type{T}, m::Integer, n::Integer; nbatch::Integer=1, transposed::Bool=false) where T <: BlasFloat
         nz = n * m * nbatch
-        matrix_ref = Ref{cudssMatrix_t}()
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
         if transposed
-            cudssMatrixCreateDn(matrix_ref, n, m, m, CU_NULL, T, 'R')
+            res = unchecked_cudssMatrixCreateDn(matrix_ref, n, m, m, CU_NULL, T, 'R')
+            check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
             obj = new{T,Cint}(T, Cint, matrix_ref[], nbatch, n, m, nz, nothing)
         else
-            cudssMatrixCreateDn(matrix_ref, m, n, m, CU_NULL, T, 'C')
+            res = unchecked_cudssMatrixCreateDn(matrix_ref, m, n, m, CU_NULL, T, 'C')
+            check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
             obj = new{T,Cint}(T, Cint, matrix_ref[], nbatch, m, n, nz, nothing)
         end
         finalizer(cudssMatrixDestroy, obj)
@@ -74,8 +77,9 @@ mutable struct CudssMatrix{T,INT} <: AbstractCudssMatrix{T,INT}
 
     function CudssMatrix(b::CuVector{T}) where T <: BlasFloat
         m = length(b)
-        matrix_ref = Ref{cudssMatrix_t}()
-        cudssMatrixCreateDn(matrix_ref, m, 1, m, b, T, 'C')
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
+        res = unchecked_cudssMatrixCreateDn(matrix_ref, m, 1, m, b, T, 'C')
+        check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
         obj = new{T,Cint}(T, Cint, matrix_ref[], 1, m, 1, m, b)
         finalizer(cudssMatrixDestroy, obj)
         obj
@@ -84,12 +88,14 @@ mutable struct CudssMatrix{T,INT} <: AbstractCudssMatrix{T,INT}
     function CudssMatrix(B::CuMatrix{T}; transposed::Bool=false) where T <: BlasFloat
         m,n = size(B)
         nz = m * n
-        matrix_ref = Ref{cudssMatrix_t}()
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
         if transposed
-            cudssMatrixCreateDn(matrix_ref, n, m, m, B, T, 'R')
+            res = unchecked_cudssMatrixCreateDn(matrix_ref, n, m, m, B, T, 'R')
+            check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
             obj = new{T,Cint}(T, Cint, matrix_ref[], 1, n, m, nz, B)
         else
-            cudssMatrixCreateDn(matrix_ref, m, n, m, B, T, 'C')
+            res = unchecked_cudssMatrixCreateDn(matrix_ref, m, n, m, B, T, 'C')
+            check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
             obj = new{T,Cint}(T, Cint, matrix_ref[], 1, m, n, nz, B)
         end
         finalizer(cudssMatrixDestroy, obj)
@@ -101,10 +107,11 @@ mutable struct CudssMatrix{T,INT} <: AbstractCudssMatrix{T,INT}
         nz_batch = length(colVal)
         nz_total = length(nzVal)
         nbatch = nz_total ÷ nz_batch
-        matrix_ref = Ref{cudssMatrix_t}()
-        cudssMatrixCreateCsr(matrix_ref, n, n, nz_batch, rowPtr, CU_NULL,
-                             colVal, nzVal, INT, INT, T, structure,
-                             view, index)
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
+        res = unchecked_cudssMatrixCreateCsr(matrix_ref, n, n, nz_batch, rowPtr, CU_NULL,
+                                             colVal, nzVal, INT, INT, T, structure,
+                                             view, index)
+        check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
         obj = new{T,INT}(T, INT, matrix_ref[], nbatch, n, n, nz_total, (rowPtr, colVal, nzVal))
         finalizer(cudssMatrixDestroy, obj)
         obj
@@ -113,10 +120,11 @@ mutable struct CudssMatrix{T,INT} <: AbstractCudssMatrix{T,INT}
     function CudssMatrix(rowPtr::CuVector{INT}, colVal::CuVector{INT}, nzVal::CuMatrix{T}, structure::String, view::Char; index::Char='O') where {T <: BlasFloat, INT <: CudssInt}
         n = length(rowPtr) - 1
         nz_batch, nbatch = size(nzVal)
-        matrix_ref = Ref{cudssMatrix_t}()
-        cudssMatrixCreateCsr(matrix_ref, n, n, nz_batch, rowPtr, CU_NULL,
-                             colVal, nzVal, INT, INT, T, structure,
-                             view, index)
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
+        res = unchecked_cudssMatrixCreateCsr(matrix_ref, n, n, nz_batch, rowPtr, CU_NULL,
+                                             colVal, nzVal, INT, INT, T, structure,
+                                             view, index)
+        check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
         obj = new{T,INT}(T, INT, matrix_ref[], nbatch, n, n, nz_batch * nbatch, (rowPtr, colVal, nzVal))
         finalizer(cudssMatrixDestroy, obj)
         obj
@@ -170,21 +178,22 @@ mutable struct CudssBatchedMatrix{T,INT,M} <: AbstractCudssMatrix{T,INT}
     refs::Any
 
     function CudssBatchedMatrix(b::Vector{<:CuVector{T}}) where T <: BlasFloat
-        matrix_ref = Ref{cudssMatrix_t}()
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
         nbatch = length(b)
         nrows = Cint[length(bᵢ) for bᵢ in b]
         ncols = Cint[1 for i = 1:nbatch]
         ld = nrows
         Mptrs = unsafe_cudss_batch(b)
         M = typeof(Mptrs)
-        cudssMatrixCreateBatchDn(matrix_ref, nbatch, nrows, ncols, ld, Mptrs, Cint, T, 'C')
+        res = unchecked_cudssMatrixCreateBatchDn(matrix_ref, nbatch, nrows, ncols, ld, Mptrs, Cint, T, 'C')
+        check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
         obj = new{T,Cint,M}(T, Cint, matrix_ref[], nbatch, nrows, ncols, Cint[], Mptrs, b)
         finalizer(cudssBatchedMatrixDestroy, obj)
         obj
     end
 
     function CudssBatchedMatrix(B::Vector{<:CuMatrix{T}}; transposed::Bool=false) where T <: BlasFloat
-        matrix_ref = Ref{cudssMatrix_t}()
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
         nbatch = length(B)
         nrows = Cint[size(Bᵢ,1) for Bᵢ in B]
         ncols = Cint[size(Bᵢ,2) for Bᵢ in B]
@@ -192,9 +201,11 @@ mutable struct CudssBatchedMatrix{T,INT,M} <: AbstractCudssMatrix{T,INT}
         Mptrs = unsafe_cudss_batch(B)
         M = typeof(Mptrs)
         if transposed
-            cudssMatrixCreateBatchDn(matrix_ref, nbatch, ncols, nrows, ld, Mptrs, Cint, T, 'R')
+            res = unchecked_cudssMatrixCreateBatchDn(matrix_ref, nbatch, ncols, nrows, ld, Mptrs, Cint, T, 'R')
+            check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
         else
-            cudssMatrixCreateBatchDn(matrix_ref, nbatch, nrows, ncols, ld, Mptrs, Cint, T, 'C')
+            res = unchecked_cudssMatrixCreateBatchDn(matrix_ref, nbatch, nrows, ncols, ld, Mptrs, Cint, T, 'C')
+            check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
         end
         obj = new{T,Cint,M}(T, Cint, matrix_ref[], nbatch, nrows, ncols, Cint[], Mptrs, B)
         finalizer(cudssBatchedMatrixDestroy, obj)
@@ -202,15 +213,16 @@ mutable struct CudssBatchedMatrix{T,INT,M} <: AbstractCudssMatrix{T,INT}
     end
 
     function CudssBatchedMatrix(A::Vector{CuSparseMatrixCSR{T,INT}}, structure::String, view::Char; index::Char='O') where {T <: BlasFloat, INT <: CudssInt}
-        matrix_ref = Ref{cudssMatrix_t}()
+        matrix_ref = Ref{cudssMatrix_t}(C_NULL)
         nbatch = length(A)
         nrows = INT[size(Aᵢ,1) for Aᵢ in A]
         ncols = INT[size(Aᵢ,2) for Aᵢ in A]
         nnzA = INT[nnz(Aᵢ) for Aᵢ in A]
         rowPtrs, colVals, nzVals = unsafe_cudss_batch(A)
-        cudssMatrixCreateBatchCsr(matrix_ref, nbatch, nrows, ncols, nnzA, rowPtrs,
-                                  CUPTR_C_NULL, colVals, nzVals, INT, INT, T, structure,
-                                  view, index)
+        res = unchecked_cudssMatrixCreateBatchCsr(matrix_ref, nbatch, nrows, ncols, nnzA, rowPtrs,
+                                                  CUPTR_C_NULL, colVals, nzVals, INT, INT, T, structure,
+                                                  view, index)
+        check_create(res, matrix_ref, unchecked_cudssMatrixDestroy)
         Mptrs = (rowPtrs, colVals, nzVals)
         M = typeof(Mptrs)
         obj = new{T,INT,M}(T, INT, matrix_ref[], nbatch, nrows, ncols, nnzA, Mptrs, A)
@@ -241,15 +253,23 @@ Base.unsafe_convert(::Type{cudssMatrix_t}, matrix::CudssBatchedMatrix) = matrix.
     data = CudssData(cudss_handle::cudssHandle_t)
 
 `CudssData` holds internal data (e.g., LU factors arrays).
+
+A phase that fails with `CUDSS_STATUS_ALLOC_FAILED` or `CUDSS_STATUS_INTERNAL_ERROR` leaves the data
+object unusable: cuDSS does not allow executing it again, and a new `CudssData` (or solver) needs a
+new analysis.
 """
 mutable struct CudssData
     handle::cudssHandle_t
     data::cudssData_t
+    # The status of a phase that failed with CUDSS_STATUS_ALLOC_FAILED or CUDSS_STATUS_INTERNAL_ERROR
+    # on this data object, CUDSS_STATUS_SUCCESS until then.
+    failure::cudssStatus_t
 
     function CudssData(cudss_handle::cudssHandle_t)
-        data_ref = Ref{cudssData_t}()
-        cudssDataCreate(cudss_handle, data_ref)
-        obj = new(cudss_handle, data_ref[])
+        data_ref = Ref{cudssData_t}(C_NULL)
+        res = unchecked_cudssDataCreate(cudss_handle, data_ref)
+        check_create(res, data_ref, data -> unchecked_cudssDataDestroy(cudss_handle, data))
+        obj = new(cudss_handle, data_ref[], CUDSS_STATUS_SUCCESS)
         finalizer(cudssDataDestroy, obj)
         obj
     end
@@ -277,8 +297,9 @@ mutable struct CudssConfig
     config::cudssConfig_t
 
     function CudssConfig()
-        config_ref = Ref{cudssConfig_t}()
-        cudssConfigCreate(config_ref)
+        config_ref = Ref{cudssConfig_t}(C_NULL)
+        res = unchecked_cudssConfigCreate(config_ref)
+        check_create(res, config_ref, unchecked_cudssConfigDestroy)
         obj = new(config_ref[])
         finalizer(cudssConfigDestroy, obj)
         obj

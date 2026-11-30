@@ -38,13 +38,29 @@ end
     end
 end
 
+# A failed cuDSS call is not retried after reclaiming memory: cuDSS 1.0 rules out running a
+# call again on what a failed call left behind.
+# - cudssExecute: "After this function returns CUDSS_STATUS_ALLOC_FAILED or
+#   CUDSS_STATUS_INTERNAL_ERROR, do not call it again with the same data object."
+# - create functions: "If the function writes a non-NULL *data, it must be passed to
+#   cudssDataDestroy(), including when this function returns an error." (see `check_create`)
+# - destroy functions: "A valid data object is consumed once cleanup begins, including when
+#   cleanup reports an error."
+# The device memory a reclaim makes room for is allocated by cudssExecute and the create
+# functions.
 @inline function check(f)
-    retry_if(res) = res in (CUDSS_STATUS_NOT_INITIALIZED,
-                            CUDSS_STATUS_ALLOC_FAILED,
-                            CUDSS_STATUS_INTERNAL_ERROR)
-    res = retry_reclaim(f, retry_if)
-
+    res = f()
     if res != CUDSS_STATUS_SUCCESS
+        throw_api_error(res)
+    end
+end
+
+# Check the status `res` of a create function that writes its object to `ref`, which must start
+# at C_NULL: an object written by a failed call is destroyed with `destroy` before the error is
+# thrown.
+function check_create(res, ref, destroy)
+    if res != CUDSS_STATUS_SUCCESS
+        (ref[] == C_NULL) || destroy(ref[])
         throw_api_error(res)
     end
 end
