@@ -1166,3 +1166,56 @@ function refactorization_cholesky()
     end
   end
 end
+
+function cudss_threading_layer()
+  path = CUDSS.threading_layer()
+  Sys.islinux() && @test path isa String && isfile(path)
+  (path === nothing) && return
+
+  # Paths that are not a threading layer are rejected when they are set
+  @test_throws ErrorException CUDSS.set_threading_layer(joinpath(tempdir(), "libcudss_mtlayer_missing.so"))
+  @test_throws ErrorException CUDSS.set_threading_layer(CUDSS.libcudss)
+  @test CUDSS.THREADING_LAYER[] == ""
+
+  # 3D Laplacian on a 16 × 16 × 16 grid
+  m = 16
+  L = spdiagm(-1 => fill(-1.0, m-1), 0 => fill(2.0, m), 1 => fill(-1.0, m-1))
+  Id = sparse(1.0I, m, m)
+  A_cpu = kron(Id, kron(Id, L)) + kron(Id, kron(L, Id)) + kron(L, kron(Id, Id))
+  b_cpu = rand(size(A_cpu, 1))
+  A_gpu = CuSparseMatrixCSR(A_cpu)
+  b_gpu = CuVector(b_cpu)
+
+  function laplacian_solve(nthreads)
+    x_gpu = similar(b_gpu)
+    solver = CudssSolver(A_gpu, "SPD", 'F')
+    (nthreads === nothing) || cudss_set(solver, "host_nthreads", nthreads)
+    cudss("analysis", solver, x_gpu, b_gpu)
+    cudss("factorization", solver, x_gpu, b_gpu)
+    cudss("solve", solver, x_gpu, b_gpu)
+    return solver.data.handle, cudss_get(solver, "lu_nnz"), norm(b_cpu - A_cpu * Array(x_gpu))
+  end
+
+  handle, nz, res = laplacian_solve(nothing)
+  @test res ≤ √eps() * norm(b_cpu)
+  try
+    CUDSS.set_threading_layer()
+    @test CUDSS.THREADING_LAYER[] == path
+    @testset "host_nthreads = $nthreads" for nthreads in (nothing, 2)
+      mt_handle, mt_nz, mt_res = laplacian_solve(nthreads)
+      @test mt_handle != handle
+      @test mt_nz == nz
+      @test mt_res ≤ √eps() * norm(b_cpu)
+    end
+    @testset "generic API" begin
+      F = lu(A_gpu)
+      @test F.data.handle != handle
+      x_gpu = F \ b_gpu
+      @test norm(b_cpu - A_cpu * Array(x_gpu)) ≤ √eps() * norm(b_cpu)
+    end
+  finally
+    CUDSS.set_threading_layer(nothing)
+  end
+  # The solvers created afterwards use the handle without a threading layer again
+  @test CudssData().handle == handle
+end

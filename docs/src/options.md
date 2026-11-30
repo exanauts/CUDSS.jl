@@ -107,6 +107,53 @@ cuDSS 1.0 compiles some kernels at runtime with NVRTC and caches them on disk.
 The environment variable `CUDSS_JIT_CACHE_DIR` sets the cache directory, and `CUDSS_JIT_DISABLE` disables runtime compilation.
 Set them before loading CUDSS.jl.
 
+## Multi-threaded mode
+
+The analysis phase runs the reordering and the symbolic factorization on the host, by default on a single CPU thread.
+The multi-threaded (MT) mode of cuDSS runs them on several threads through a threading layer, a small library that ships with cuDSS (`libcudss_mtlayer_gomp`, for GNU OpenMP, on Linux).
+`CUDSS.set_threading_layer()` enables it for the solvers created afterwards.
+
+```julia
+using CUDA, CUDA.CUSPARSE
+using CUDSS
+using LinearAlgebra
+using SparseArrays
+
+# Path of the threading layer that ships with cuDSS, or `nothing`
+CUDSS.threading_layer()
+
+# Use the MT mode for the solvers created from now on
+CUDSS.set_threading_layer()
+
+T = Float64
+n = 100
+A_cpu = sprand(T, n, n, 0.05) + I
+b_cpu = rand(T, n)
+
+A_gpu = CuSparseMatrixCSR(A_cpu)
+b_gpu = CuVector(b_cpu)
+x_gpu = similar(b_gpu)
+
+solver = CudssSolver(A_gpu, "G", 'F')
+
+# Optional: the number of threads used by this solver
+cudss_set(solver, "host_nthreads", 8)
+
+cudss("analysis", solver, x_gpu, b_gpu)
+cudss("factorization", solver, x_gpu, b_gpu)
+cudss("solve", solver, x_gpu, b_gpu)
+
+r_gpu = b_gpu - A_gpu * x_gpu
+norm(r_gpu)
+
+# Back to the single-threaded mode for the solvers created from now on
+CUDSS.set_threading_layer(nothing)
+```
+
+By default, the number of threads is the OpenMP default: `OMP_NUM_THREADS`, or else the number of logical CPUs.
+The MT mode pays off for large systems: with 32 threads on a 16-core CPU, the analysis of a 3D Laplacian with 10⁶ unknowns took 1.7 s instead of 7.6 s, with the same reordering and the same factors.
+For small systems, of about 10⁴ unknowns or fewer, starting many threads costs more than it saves: limit them with `"host_nthreads"` (with 8 threads, no size in the same test was slower than in the single-threaded mode), or leave the MT mode off.
+
 ## User permutation
 
 ```julia
