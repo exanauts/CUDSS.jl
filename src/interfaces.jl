@@ -549,6 +549,9 @@ end
 The parameter type `T` is restricted to `Float32`, `Float64`, `ComplexF32`, or `ComplexF64`.
 The keyword argument `asynchronous` specifies whether to follow the default asynchronous behavior of cuDSS or to perform an explicit synchronization after the call.
 
+A phase that fails with an `OutOfGPUMemoryError` (`CUDSS_STATUS_ALLOC_FAILED`) or a `CUDSSError` with `CUDSS_STATUS_INTERNAL_ERROR` is not retried, and the solver cannot be used for further phases: cuDSS does not allow executing its data object again.
+Create a new solver and run the analysis again.
+
 The available phases are:
 - `"reordering"`: Reordering;
 - `"symbolic_factorization"`: Symbolic factorization;
@@ -570,10 +573,28 @@ For that reason, we added shorthand phases:
 """
 function cudss end
 
-function cudss(phase::String, solver::CudssSolver{T}, X::CudssMatrix{T}, B::CudssMatrix{T}; asynchronous::Bool=true) where T <: BlasFloat
+# Execute one phase on the data object of `solver`. cuDSS 1.0: "After this function returns
+# CUDSS_STATUS_ALLOC_FAILED or CUDSS_STATUS_INTERNAL_ERROR, do not call it again with the same data
+# object. Memory estimates may still be queried; destroy and recreate the data object before retrying."
+# Such a status marks the data object, and later phases refuse it before touching it.
+function cudss_execute(phase::String, solver::AbstractCudssSolver, X, B)
+  data = solver.data
+  if data.failure != CUDSS_STATUS_SUCCESS
+    throw(ArgumentError("The cuDSS data object of this solver cannot be executed again: an earlier phase returned " *
+                        "$(data.failure). Create a new solver (or CudssData) and run the analysis again."))
+  end
   (phase == "refactorization") && cudss_set(solver, "info", 0)
   cudss_phase = convert(cudssPhase_t, phase)
-  cudssExecute(solver.data.handle, cudss_phase, solver.config, solver.data, solver.matrix, X, B)
+  res = unchecked_cudssExecute(data.handle, cudss_phase, solver.config, data, solver.matrix, X, B)
+  if res == CUDSS_STATUS_ALLOC_FAILED || res == CUDSS_STATUS_INTERNAL_ERROR
+    data.failure = res
+  end
+  (res == CUDSS_STATUS_SUCCESS) || throw_api_error(res)
+  return nothing
+end
+
+function cudss(phase::String, solver::CudssSolver{T}, X::CudssMatrix{T}, B::CudssMatrix{T}; asynchronous::Bool=true) where T <: BlasFloat
+  cudss_execute(phase, solver, X, B)
   !asynchronous && CUDACore.synchronize()
   if (phase == "factorization") && solver.fresh_factorization
     solver.fresh_factorization = false
@@ -582,23 +603,19 @@ function cudss(phase::String, solver::CudssSolver{T}, X::CudssMatrix{T}, B::Cuds
 end
 
 function cudss(phase::String, solver::CudssSolver{T}, x::CuVector{T}, b::CuVector{T}; asynchronous::Bool=true) where T <: BlasFloat
-  (phase == "refactorization") && cudss_set(solver, "info", 0)
   solution = CudssMatrix(x)
   rhs = CudssMatrix(b)
   cudss(phase, solver, solution, rhs; asynchronous)
 end
 
 function cudss(phase::String, solver::CudssSolver{T}, X::CuMatrix{T}, B::CuMatrix{T}; asynchronous::Bool=true) where T <: BlasFloat
-  (phase == "refactorization") && cudss_set(solver, "info", 0)
   solution = CudssMatrix(X)
   rhs = CudssMatrix(B)
   cudss(phase, solver, solution, rhs; asynchronous)
 end
 
 function cudss(phase::String, solver::CudssBatchedSolver{T}, X::CudssBatchedMatrix{T}, B::CudssBatchedMatrix{T}; asynchronous::Bool=true) where T <: BlasFloat
-  (phase == "refactorization") && cudss_set(solver, "info", 0)
-  cudss_phase = convert(cudssPhase_t, phase)
-  cudssExecute(solver.data.handle, cudss_phase, solver.config, solver.data, solver.matrix, X, B)
+  cudss_execute(phase, solver, X, B)
   !asynchronous && CUDACore.synchronize()
   if (phase == "factorization") && solver.fresh_factorization
     solver.fresh_factorization = false
@@ -607,14 +624,12 @@ function cudss(phase::String, solver::CudssBatchedSolver{T}, X::CudssBatchedMatr
 end
 
 function cudss(phase::String, solver::CudssBatchedSolver{T}, x::Vector{<:CuVector{T}}, b::Vector{<:CuVector{T}}; asynchronous::Bool=true) where T <: BlasFloat
-  (phase == "refactorization") && cudss_set(solver, "info", 0)
   solution = CudssBatchedMatrix(x)
   rhs = CudssBatchedMatrix(b)
   cudss(phase, solver, solution, rhs; asynchronous)
 end
 
 function cudss(phase::String, solver::CudssBatchedSolver{T}, X::Vector{<:CuMatrix{T}}, B::Vector{<:CuMatrix{T}}; asynchronous::Bool=true) where T <: BlasFloat
-  (phase == "refactorization") && cudss_set(solver, "info", 0)
   solution = CudssBatchedMatrix(X)
   rhs = CudssBatchedMatrix(B)
   cudss(phase, solver, solution, rhs; asynchronous)
