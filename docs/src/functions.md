@@ -23,3 +23,10 @@ cudss_set
 ```@docs
 cudss_get
 ```
+
+## Multi-threaded mode
+
+```@docs
+CUDSS.threading_layer
+CUDSS.set_threading_layer
+```

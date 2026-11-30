@@ -94,6 +94,10 @@ include("test_nonuniform_batch_cudss.jl")
   @testset "Refactorization Cholesky" begin
     refactorization_cholesky()
   end
+
+  @testset "Multi-threaded mode" begin
+    cudss_threading_layer()
+  end
 end
 
 @testset "Uniform batch" begin
