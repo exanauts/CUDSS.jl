@@ -94,6 +94,10 @@ include("test_nonuniform_batch_cudss.jl")
   @testset "Refactorization Cholesky" begin
     refactorization_cholesky()
   end
+
+  @testset "Refused device memory" begin
+    refused_device_memory()
+  end
 end
 
 @testset "Uniform batch" begin

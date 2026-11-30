@@ -1,14 +1,16 @@
 # cuDSS functions for managing the library
 
 function cudssCreate()
-    handle = Ref{cudssHandle_t}()
-    cudssCreate(handle)
+    handle = Ref{cudssHandle_t}(C_NULL)
+    res = unchecked_cudssCreate(handle)
+    check_create(res, handle, unchecked_cudssDestroy)
     handle[]
 end
 
 function cudssCreateMg(device_count, device_indices)
-    handle = Ref{cudssHandle_t}()
-    cudssCreateMg(handle, device_count, device_indices)
+    handle = Ref{cudssHandle_t}(C_NULL)
+    res = unchecked_cudssCreateMg(handle, device_count, device_indices)
+    check_create(res, handle, unchecked_cudssDestroy)
     handle[]
 end
 
