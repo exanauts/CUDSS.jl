@@ -22,44 +22,111 @@ version() = VersionNumber(cudssGetProperty(CUDACore.MAJOR_VERSION),
                           cudssGetProperty(CUDACore.MINOR_VERSION),
                           cudssGetProperty(CUDACore.PATCH_LEVEL))
 
+## threading layer
+
+"""
+    path = CUDSS.threading_layer()
+
+Path of the threading layer for GNU OpenMP (`libcudss_mtlayer_gomp`) that ships with the cuDSS library loaded by CUDSS.jl, or `nothing` if there is none.
+It is the `libcudss_mtlayer` product of `CUDSS_jll` when it has one, and otherwise the layer next to `libcudss` (for a local installation or `JULIA_CUDSS_LIBRARY_PATH`).
+The Windows packages of cuDSS ship a layer for the MSVC OpenMP runtime instead, which is not returned.
+
+See [`CUDSS.set_threading_layer`](@ref).
+"""
+function threading_layer()
+  Sys.islinux() || return nothing
+  if CUDSS_INSTALLATION == "YGGDRASIL" && isdefined(CUDSS_jll, :libcudss_mtlayer_path)
+    return CUDSS_jll.libcudss_mtlayer_path
+  end
+  for name in ("libcudss_mtlayer_gomp.so.$(version().major)", "libcudss_mtlayer_gomp.so")
+    path = joinpath(dirname(libcudss), name)
+    isfile(path) && return path
+  end
+  return nothing
+end
+
+# The threading layer of the library handles that `handle()` returns, "" for none (see `set_threading_layer`)
+const THREADING_LAYER = Ref("")
+
+"""
+    CUDSS.set_threading_layer(path = CUDSS.threading_layer())
+    CUDSS.set_threading_layer(nothing)
+
+Enable the multi-threaded (MT) mode of cuDSS, which runs the host computations of the analysis phase (the reordering and the symbolic factorization) on several CPU threads.
+The solvers created afterwards, by any task and on any device, use library handles with the threading layer `path` (see `cudssSetThreadingLayer`), by default the one that ships with cuDSS ([`CUDSS.threading_layer`](@ref)).
+`nothing` restores the default single-threaded mode for the solvers created afterwards.
+Solvers that already exist keep the mode of their handle.
+
+!!! note
+    This setting is global to the Julia process, not to a task or a solver: it also changes the solvers that other packages create afterwards.
+
+The number of threads is cuDSS's default (for the GNU OpenMP layer, the OpenMP default, which `OMP_NUM_THREADS` sets) unless the config parameter `"host_nthreads"` of a solver sets it.
+"""
+function set_threading_layer(path::Union{AbstractString,Nothing})
+  if path === nothing
+    THREADING_LAYER[] = ""
+  else
+    # Load the layer now, so that a wrong path fails here rather than at the next solver. It stays loaded.
+    library = Libc.Libdl.dlopen(path)
+    Libc.Libdl.dlsym(library, :cudssThreadingInterface)
+    THREADING_LAYER[] = String(path)
+  end
+  return nothing
+end
+
+function set_threading_layer()
+  path = threading_layer()
+  (path === nothing) && error("cuDSS's threading layer was not found next to $(libcudss); pass its path to `CUDSS.set_threading_layer`.")
+  set_threading_layer(path)
+end
+
 ## handles
 
-function handle_ctor(ctx)
+# Handles are cached per context and threading layer: cuDSS can set a threading layer on a handle, but not remove it.
+function handle_ctor((ctx, layer))
     context!(ctx) do
-        cudssCreate()
+        handle = cudssCreate()
+        try
+            isempty(layer) || cudssSetThreadingLayer(handle, layer)
+        catch
+            cudssDestroy(handle)
+            rethrow()
+        end
+        handle
     end
 end
-function handle_dtor(ctx, handle)
+function handle_dtor((ctx, layer), handle)
     context!(ctx; skip_destroyed=true) do
         cudssDestroy(handle)
     end
 end
 
-const idle_handles = HandleCache{CuContext,cudssHandle_t}(handle_ctor, handle_dtor)
+const idle_handles = HandleCache{Tuple{CuContext,String},cudssHandle_t}(handle_ctor, handle_dtor)
 
 function handle()
     cuda = CUDACore.active_state()
+    key = (cuda.context, THREADING_LAYER[])
 
-    # every task maintains library state per device
+    # every task maintains library state per device and threading layer
     LibraryState = @NamedTuple{handle::cudssHandle_t, stream::CuStream}
     states = get!(task_local_storage(), :CUDSS) do
-        Dict{CuContext,LibraryState}()
-    end::Dict{CuContext,LibraryState}
+        Dict{Tuple{CuContext,String},LibraryState}()
+    end::Dict{Tuple{CuContext,String},LibraryState}
 
     # get library state
-    @noinline function new_state(cuda)
-        new_handle = pop!(idle_handles, cuda.context)
+    @noinline function new_state(cuda, key)
+        new_handle = pop!(idle_handles, key)
 
         finalizer(current_task()) do task
-            push!(idle_handles, cuda.context, new_handle)
+            push!(idle_handles, key, new_handle)
         end
 
         cudssSetStream(new_handle, cuda.stream)
 
         (; handle=new_handle, cuda.stream)
     end
-    state = get!(states, cuda.context) do
-        new_state(cuda)
+    state = get!(states, key) do
+        new_state(cuda, key)
     end
 
     # update stream
@@ -68,7 +135,7 @@ function handle()
         (; state.handle, cuda.stream)
     end
     if state.stream != cuda.stream
-        states[cuda.context] = state = update_stream(cuda, state)
+        states[key] = state = update_stream(cuda, state)
     end
 
     return state.handle
