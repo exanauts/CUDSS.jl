@@ -112,6 +112,7 @@ Set them before loading CUDSS.jl.
 The analysis phase runs the reordering and the symbolic factorization on the host, by default on a single CPU thread.
 The multi-threaded (MT) mode of cuDSS runs them on several threads through a threading layer, a small library that ships with cuDSS (`libcudss_mtlayer_gomp`, for GNU OpenMP, on Linux).
 `CUDSS.set_threading_layer()` enables it for the solvers created afterwards.
+The setting is global to the Julia process: it applies to every solver created afterwards, by any task and any package.
 
 ```julia
 using CUDA, CUDA.CUSPARSE

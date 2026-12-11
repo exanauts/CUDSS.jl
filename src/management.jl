@@ -34,10 +34,10 @@ The Windows packages of cuDSS ship a layer for the MSVC OpenMP runtime instead, 
 See [`CUDSS.set_threading_layer`](@ref).
 """
 function threading_layer()
+  Sys.islinux() || return nothing
   if CUDSS_INSTALLATION == "YGGDRASIL" && isdefined(CUDSS_jll, :libcudss_mtlayer_path)
     return CUDSS_jll.libcudss_mtlayer_path
   end
-  Sys.islinux() || return nothing
   for name in ("libcudss_mtlayer_gomp.so.$(version().major)", "libcudss_mtlayer_gomp.so")
     path = joinpath(dirname(libcudss), name)
     isfile(path) && return path
@@ -56,6 +56,9 @@ Enable the multi-threaded (MT) mode of cuDSS, which runs the host computations o
 The solvers created afterwards, by any task and on any device, use library handles with the threading layer `path` (see `cudssSetThreadingLayer`), by default the one that ships with cuDSS ([`CUDSS.threading_layer`](@ref)).
 `nothing` restores the default single-threaded mode for the solvers created afterwards.
 Solvers that already exist keep the mode of their handle.
+
+!!! note
+    This setting is global to the Julia process, not to a task or a solver: it also changes the solvers that other packages create afterwards.
 
 The number of threads is cuDSS's default (for the GNU OpenMP layer, the OpenMP default, which `OMP_NUM_THREADS` sets) unless the config parameter `"host_nthreads"` of a solver sets it.
 """
