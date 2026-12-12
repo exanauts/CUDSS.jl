@@ -254,15 +254,17 @@ Base.unsafe_convert(::Type{cudssMatrix_t}, matrix::CudssBatchedMatrix) = matrix.
 
 `CudssData` holds internal data (e.g., LU factors arrays).
 
-A phase that fails with `CUDSS_STATUS_ALLOC_FAILED` or `CUDSS_STATUS_INTERNAL_ERROR` leaves the data
-object unusable: cuDSS does not allow executing it again, and a new `CudssData` (or solver) needs a
-new analysis.
+A phase that fails with `CUDSS_STATUS_ALLOC_FAILED` or `CUDSS_STATUS_INTERNAL_ERROR` destroys the data
+object at once, as cuDSS does not allow executing it again; a new `CudssData` (or solver) needs a new
+analysis. After `CUDSS_STATUS_ALLOC_FAILED`, the device memory CUDA.jl no longer needs is reclaimed
+before the error is thrown.
 """
 mutable struct CudssData
     handle::cudssHandle_t
     data::cudssData_t
     # The status of a phase that failed with CUDSS_STATUS_ALLOC_FAILED or CUDSS_STATUS_INTERNAL_ERROR
-    # on this data object, CUDSS_STATUS_SUCCESS until then.
+    # on this data object, CUDSS_STATUS_SUCCESS until then; such a failure destroys the object and
+    # sets `data` to C_NULL.
     failure::cudssStatus_t
 
     function CudssData(cudss_handle::cudssHandle_t)
@@ -283,7 +285,7 @@ end
 Base.unsafe_convert(::Type{cudssData_t}, data::CudssData) = data.data
 
 function cudssDataDestroy(data::CudssData)
-    cudssDataDestroy(data.handle, data.data)
+    (data.data == C_NULL) || cudssDataDestroy(data.handle, data.data)
 end
 
 ## Configuration

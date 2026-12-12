@@ -60,7 +60,7 @@ function __init__()
   end
 end
 
-using CUDACore: libraryPropertyType, cudaDataType, initialize_context, CUstream, unsafe_free!, HandleCache
+using CUDACore: libraryPropertyType, cudaDataType, initialize_context, retry_reclaim, CUstream, unsafe_free!, HandleCache
 import LinearAlgebra: lu, lu!, ldlt, ldlt!, cholesky, cholesky!, ldiv!, BlasFloat, BlasReal, checksquare, Factorization
 import Base: \
 

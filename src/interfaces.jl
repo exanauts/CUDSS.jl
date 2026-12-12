@@ -318,6 +318,7 @@ function cudss_set(solver::AbstractCudssSolver, parameter::String, value)
 end
 
 function cudss_set_data(solver::AbstractCudssSolver{T,INT}, parameter::String, value) where {T <: BlasFloat, INT <: CudssInt}
+  check_usable(solver.data)
   if parameter == "info"
     solver.ref_cint[] = value
     cudssDataSet(solver.data.handle, solver.data, parameter, solver.ref_cint, 4)
@@ -462,6 +463,7 @@ function cudss_get(solver::AbstractCudssSolver, parameter::String)
 end
 
 function cudss_get_data(solver::AbstractCudssSolver{T,INT}, parameter::String) where {T <: BlasFloat, INT <: CudssInt}
+  check_usable(solver.data)
   if parameter == "info"
     cudssDataGet(solver.data.handle, solver.data, parameter, solver.ref_cint, 4, solver.nbytes_written)
     return solver.ref_cint[]
@@ -549,8 +551,10 @@ end
 The parameter type `T` is restricted to `Float32`, `Float64`, `ComplexF32`, or `ComplexF64`.
 The keyword argument `asynchronous` specifies whether to follow the default asynchronous behavior of cuDSS or to perform an explicit synchronization after the call.
 
-A phase that fails with an `OutOfGPUMemoryError` (`CUDSS_STATUS_ALLOC_FAILED`) or a `CUDSSError` with `CUDSS_STATUS_INTERNAL_ERROR` is not retried, and the solver cannot be used for further phases: cuDSS does not allow executing its data object again.
-Create a new solver and run the analysis again.
+A phase that fails with an `OutOfGPUMemoryError` (`CUDSS_STATUS_ALLOC_FAILED`) or a `CUDSSError` with `CUDSS_STATUS_INTERNAL_ERROR` is not retried: cuDSS does not allow executing its data object again.
+The data object is destroyed at once, which frees its device memory, and the solver refuses further phases and data parameters.
+Before an `OutOfGPUMemoryError` is thrown, `CUDACore.reclaim()` also returns the device memory CUDA.jl no longer needs.
+Create a new solver and run the analysis again; its `"memory_estimates"` can be read after that analysis.
 
 The available phases are:
 - `"reordering"`: Reordering;
@@ -573,22 +577,34 @@ For that reason, we added shorthand phases:
 """
 function cudss end
 
+# Refuse a data object that a failed phase destroyed (see `cudss_execute`).
+function check_usable(data::CudssData)
+  if data.failure != CUDSS_STATUS_SUCCESS
+    throw(ArgumentError("The cuDSS data object of this solver was destroyed after a phase returned " *
+                        "$(data.failure). Create a new solver (or CudssData) and run the analysis again."))
+  end
+end
+
 # Execute one phase on the data object of `solver`. cuDSS 1.0: "After this function returns
 # CUDSS_STATUS_ALLOC_FAILED or CUDSS_STATUS_INTERNAL_ERROR, do not call it again with the same data
 # object. Memory estimates may still be queried; destroy and recreate the data object before retrying."
-# Such a status marks the data object, and later phases refuse it before touching it.
+# Such a status destroys the data object at once, so that a new solver can use its device memory (the
+# factors of earlier phases among it), and marks it: later calls refuse it. After
+# CUDSS_STATUS_ALLOC_FAILED, the memory CUDA.jl holds but no longer needs (unreachable arrays, the pool's
+# cached memory) is reclaimed too, before the error is thrown.
 function cudss_execute(phase::String, solver::AbstractCudssSolver, X, B)
   data = solver.data
-  if data.failure != CUDSS_STATUS_SUCCESS
-    throw(ArgumentError("The cuDSS data object of this solver cannot be executed again: an earlier phase returned " *
-                        "$(data.failure). Create a new solver (or CudssData) and run the analysis again."))
-  end
+  check_usable(data)
   (phase == "refactorization") && cudss_set(solver, "info", 0)
   cudss_phase = convert(cudssPhase_t, phase)
   res = unchecked_cudssExecute(data.handle, cudss_phase, solver.config, data, solver.matrix, X, B)
   if res == CUDSS_STATUS_ALLOC_FAILED || res == CUDSS_STATUS_INTERNAL_ERROR
     data.failure = res
+    # consumed even if the destruction reports an error
+    unchecked_cudssDataDestroy(data.handle, data.data)
+    data.data = C_NULL
   end
+  (res == CUDSS_STATUS_ALLOC_FAILED) && CUDACore.reclaim()
   (res == CUDSS_STATUS_SUCCESS) || throw_api_error(res)
   return nothing
 end
