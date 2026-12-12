@@ -1203,7 +1203,15 @@ function budget_free(ctx::Ptr{Cvoid}, ptr::Ptr{Cvoid}, size::Csize_t, stream::CU
   return Cint(0)
 end
 
+# Counts CUDACore's full reclaims: `reclaim()` drops every registered `Reclaimable`, then collects
+# garbage.
+mutable struct ReclaimCounter <: CUDACore.Reclaimable
+  count::Int
+end
+CUDACore.drop!(counter::ReclaimCounter) = (counter.count += 1; nothing)
+
 function refused_device_memory()
+  reclaims = CUDACore.register_reclaimable!(ReclaimCounter(0))
   n = 100
   A_cpu = sprand(Float64, n, n, 0.05) + I
   A_gpu = CuSparseMatrixCSR(A_cpu)
@@ -1222,18 +1230,23 @@ function refused_device_memory()
       CUDSS.cudssSetDeviceMemHandler(handle, Ref(handler))
       solver = CudssSolver(CudssMatrix(A_gpu, "G", 'F'), CudssConfig(), CudssData(handle))
 
-      # the analysis runs once and is not retried
+      # the analysis runs once and is not retried; the data object is destroyed, which returns every
+      # buffer the handler served, and memory is reclaimed, before the error
+      before = reclaims.count
       @test_throws OutOfGPUMemoryError cudss("analysis", solver, x_gpu, b_gpu)
       @test pool.refused == 1
+      @test isempty(pool.live)
+      @test reclaims.count == before + 1
 
-      # the data object is not executed again
+      # the solver refuses further phases and data parameters
       @test_throws ArgumentError cudss("analysis", solver, x_gpu, b_gpu)
       @test_throws ArgumentError lu!(solver, A_gpu)
+      @test_throws ArgumentError cudss_get(solver, "lu_nnz")
       @test pool.refused == 1
+      @test reclaims.count == before + 1
 
-      # destroying it returns every buffer the handler served
+      # its finalizer does not destroy it again
       finalize(solver.data)
-      @test isempty(pool.live)
       CUDSS.cudssSetDeviceMemHandler(handle, C_NULL)  # fails while buffers are live
     end
     CUDSS.cudssDestroy(handle)
