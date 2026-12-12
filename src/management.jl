@@ -1,14 +1,30 @@
 # cuDSS functions for managing the library
 
+# A handle holds device memory (among it a cuBLAS workspace), which CUDA.jl's pool may be holding: a
+# failed creation is tried again after reclaiming memory, at the escalating levels of `retry_reclaim`.
+# Every failure is retried, because cuDSS 1.0 reports a lack of device memory here as
+# CUDSS_STATUS_NOT_SUPPORTED, not CUDSS_STATUS_ALLOC_FAILED. Each attempt is a new creation: "If the
+# function writes a non-NULL *handle, it must be passed to cudssDestroy(), including when this function
+# returns an error", so the handle a failed attempt wrote is destroyed first.
 function cudssCreate()
-    handle = Ref{cudssHandle_t}()
-    cudssCreate(handle)
+    handle = Ref{cudssHandle_t}(C_NULL)
+    res = retry_reclaim(!=(CUDSS_STATUS_SUCCESS)) do
+        status = unchecked_cudssCreate(handle)
+        if status != CUDSS_STATUS_SUCCESS && handle[] != C_NULL
+            unchecked_cudssDestroy(handle[])
+            handle[] = C_NULL
+        end
+        status
+    end
+    (res == CUDSS_STATUS_SUCCESS) || throw_api_error(res)
     handle[]
 end
 
+# Not retried: a reclaim frees memory on the active device, and this handle spans several devices.
 function cudssCreateMg(device_count, device_indices)
-    handle = Ref{cudssHandle_t}()
-    cudssCreateMg(handle, device_count, device_indices)
+    handle = Ref{cudssHandle_t}(C_NULL)
+    res = unchecked_cudssCreateMg(handle, device_count, device_indices)
+    check_create(res, handle, unchecked_cudssDestroy)
     handle[]
 end
 

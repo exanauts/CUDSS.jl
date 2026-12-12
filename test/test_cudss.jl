@@ -1166,3 +1166,89 @@ function refactorization_cholesky()
     end
   end
 end
+
+# A device memory handler that serves the first `budget` requests from a preallocated buffer
+# and refuses every later one.
+mutable struct BudgetPool
+  buffer::CuVector{UInt8}
+  offset::Int
+  budget::Int
+  refused::Int
+  live::Dict{Ptr{Cvoid},Int}
+end
+BudgetPool(budget) = BudgetPool(CuVector{UInt8}(undef, 2^26), 0, budget, 0, Dict{Ptr{Cvoid},Int}())
+
+function budget_alloc(ctx::Ptr{Cvoid}, ptr::Ptr{Ptr{Cvoid}}, size::Csize_t, stream::CUDACore.CUstream)::Cint
+  pool = unsafe_pointer_to_objref(ctx)::BudgetPool
+  if size == 0  # NULL, as from cudaMalloc
+    unsafe_store!(ptr, C_NULL)
+    return Cint(0)
+  end
+  offset = cld(pool.offset, 256) * 256
+  if pool.budget == 0 || offset + size > length(pool.buffer)
+    pool.refused += 1
+    return Cint(1)
+  end
+  p = Ptr{Cvoid}(UInt(pointer(pool.buffer)) + offset)
+  pool.offset = offset + size
+  pool.budget -= 1
+  pool.live[p] = size
+  unsafe_store!(ptr, p)
+  return Cint(0)
+end
+
+function budget_free(ctx::Ptr{Cvoid}, ptr::Ptr{Cvoid}, size::Csize_t, stream::CUDACore.CUstream)::Cint
+  pool = unsafe_pointer_to_objref(ctx)::BudgetPool
+  (ptr == C_NULL) || delete!(pool.live, ptr)
+  return Cint(0)
+end
+
+# Counts CUDACore's full reclaims: `reclaim()` drops every registered `Reclaimable`, then collects
+# garbage.
+mutable struct ReclaimCounter <: CUDACore.Reclaimable
+  count::Int
+end
+CUDACore.drop!(counter::ReclaimCounter) = (counter.count += 1; nothing)
+
+function refused_device_memory()
+  reclaims = CUDACore.register_reclaimable!(ReclaimCounter(0))
+  n = 100
+  A_cpu = sprand(Float64, n, n, 0.05) + I
+  A_gpu = CuSparseMatrixCSR(A_cpu)
+  x_gpu = CuVector{Float64}(undef, n)
+  b_gpu = CuVector(rand(n))
+  @testset "budget = $budget" for budget in (0, 3)
+    pool = BudgetPool(budget)
+    handler = CUDSS.cudssDeviceMemHandler_t(pointer_from_objref(pool),
+                                            @cfunction(budget_alloc, Cint, (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}, Csize_t, CUDACore.CUstream)),
+                                            @cfunction(budget_free, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Csize_t, CUDACore.CUstream)),
+                                            ntuple(_ -> Cchar(0), 64))
+    # a handle of its own, as the handler stays with the handle
+    handle = CUDSS.cudssCreate()
+    CUDSS.cudssSetStream(handle, stream())
+    GC.@preserve pool begin
+      CUDSS.cudssSetDeviceMemHandler(handle, Ref(handler))
+      solver = CudssSolver(CudssMatrix(A_gpu, "G", 'F'), CudssConfig(), CudssData(handle))
+
+      # the analysis runs once and is not retried; the data object is destroyed, which returns every
+      # buffer the handler served, and memory is reclaimed, before the error
+      before = reclaims.count
+      @test_throws OutOfGPUMemoryError cudss("analysis", solver, x_gpu, b_gpu)
+      @test pool.refused == 1
+      @test isempty(pool.live)
+      @test reclaims.count == before + 1
+
+      # the solver refuses further phases and data parameters
+      @test_throws ArgumentError cudss("analysis", solver, x_gpu, b_gpu)
+      @test_throws ArgumentError lu!(solver, A_gpu)
+      @test_throws ArgumentError cudss_get(solver, "lu_nnz")
+      @test pool.refused == 1
+      @test reclaims.count == before + 1
+
+      # its finalizer does not destroy it again
+      finalize(solver.data)
+      CUDSS.cudssSetDeviceMemHandler(handle, C_NULL)  # fails while buffers are live
+    end
+    CUDSS.cudssDestroy(handle)
+  end
+end
